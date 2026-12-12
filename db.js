@@ -1,7 +1,50 @@
 const { neon } = require('@neondatabase/serverless');
-require('dotenv').config();
+const bcrypt = require('bcryptjs');
+const config = require('./config');
 
-const sql = neon(process.env.DATABASE_URL);
+const sql = neon(config.DATABASE_URL);
+
+const LEGACY_ADMIN_PASSWORD = 'ready2cop2024';
+const BCRYPT_ROUNDS = 12;
+
+async function ensureAdmin() {
+  const users = await sql`SELECT id, username, password, role FROM users`;
+  const envPassword = config.admin.password;
+  const envUsername = config.admin.username;
+
+  if (envPassword) {
+    if (envPassword.length < 12) {
+      console.error('[SECURITE] ADMIN_PASSWORD doit contenir au moins 12 caractères : compte admin non modifié.');
+    } else {
+      const existing = users.find((u) => u.username === envUsername);
+      if (!existing) {
+        const hash = bcrypt.hashSync(envPassword, BCRYPT_ROUNDS);
+        await sql`INSERT INTO users (username, password, role) VALUES (${envUsername}, ${hash}, 'admin')`;
+        console.log(`Compte admin "${envUsername}" créé depuis ADMIN_PASSWORD.`);
+      } else if (!bcrypt.compareSync(envPassword, existing.password)) {
+        const hash = bcrypt.hashSync(envPassword, BCRYPT_ROUNDS);
+        await sql`UPDATE users SET password = ${hash}, role = 'admin' WHERE id = ${existing.id}`;
+        existing.password = hash;
+        console.log(`Mot de passe du compte "${envUsername}" synchronisé avec ADMIN_PASSWORD.`);
+      }
+    }
+  } else if (users.length === 0) {
+    console.warn(
+      '[SECURITE] Aucun compte admin en base et ADMIN_PASSWORD absent. ' +
+        'Définissez ADMIN_USERNAME et ADMIN_PASSWORD pour créer un accès.'
+    );
+  }
+
+  // Détection du mot de passe historique publié dans le code de la v1.
+  for (const user of users) {
+    if (bcrypt.compareSync(LEGACY_ADMIN_PASSWORD, user.password)) {
+      console.error(
+        `[SECURITE CRITIQUE] Le compte admin "${user.username}" utilise encore le mot de passe par défaut de la v1. ` +
+          'Définissez ADMIN_PASSWORD dans les variables d’environnement pour le remplacer au prochain démarrage.'
+      );
+    }
+  }
+}
 
 async function initDB() {
   await sql`
@@ -62,13 +105,7 @@ async function initDB() {
     )
   `;
 
-  const existing = await sql`SELECT id FROM users WHERE username = 'admin'`;
-  if (existing.length === 0) {
-    const bcrypt = require('bcryptjs');
-    const hash = bcrypt.hashSync('ready2cop2024', 10);
-    await sql`INSERT INTO users (username, password, role) VALUES ('admin', ${hash}, 'admin')`;
-    console.log('Admin user created: admin / ready2cop2024');
-  }
+  await ensureAdmin();
 
   const productCount = await sql`SELECT COUNT(*)::int as count FROM products`;
   if (productCount[0].count === 0) {
