@@ -25,7 +25,6 @@ router.post('/sign', auth, requireRole('admin'), (req, res) => {
     folder: 'ready2cop',
     timestamp,
     allowed_formats: 'jpg,png,webp',
-    max_file_size: 5 * 1024 * 1024,
   };
 
   res.json({
